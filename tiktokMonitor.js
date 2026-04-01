@@ -54,7 +54,7 @@ class TikTokMonitor {
 
   async _checkUser(username) {
     try {
-      const isLive = await this._checkViaWebcast(username);
+      const isLive = await this._checkViaProfilePage(username);
 
       if (isLive && !this.liveStatus[username]) {
         this.liveStatus[username] = true;
@@ -73,44 +73,75 @@ class TikTokMonitor {
     }
   }
 
-  _checkViaWebcast(username) {
+  /**
+   * Cek live via halaman profil TikTok
+   * Lebih reliable karena tidak butuh parameter tambahan
+   */
+  _checkViaProfilePage(username) {
     return new Promise((resolve) => {
       const options = {
         hostname: 'www.tiktok.com',
-        path: `/api/live/detail/?aid=1988&uniqueId=${username}`,
+        path: `/@${username}?lang=id-ID`,
         method: 'GET',
         headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Referer': 'https://www.tiktok.com/',
-          'Accept': 'application/json, text/plain, */*',
-          'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8',
+          'User-Agent': 'Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.6099.210 Mobile Safari/537.36',
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'id-ID,id;q=0.9',
+          'Accept-Encoding': 'identity',
           'Cache-Control': 'no-cache',
+          'Pragma': 'no-cache',
         },
       };
 
       const req = https.request(options, (res) => {
         let body = '';
-        res.on('data', chunk => (body += chunk));
+
+        // Batasi pembacaan agar tidak terlalu berat
+        res.on('data', chunk => {
+          body += chunk;
+          if (body.length > 500000) req.destroy(); // stop setelah 500KB
+        });
+
         res.on('end', () => {
           try {
-            console.log(`   [DEBUG] @${username} status: ${res.statusCode}`);
-            console.log(`   [DEBUG] @${username} body: ${body.substring(0, 300)}`);
+            console.log(`   [DEBUG] @${username} status HTTP: ${res.statusCode}, panjang body: ${body.length}`);
 
-            const json = JSON.parse(body);
-            const liveRoomInfo = json?.liveRoomInfo || json?.data?.liveRoomInfo || json?.data;
-            const status = liveRoomInfo?.status;
-            const isLive = status === 2 || json?.liveStatus === 1;
+            // Indikator live dari halaman profil
+            const indicators = [
+              '"isLiveNow":true',
+              '"liveRoomId"',
+              '"isLiveBroadcasting":true',
+              'LIVE_BADGE',
+              '"roomId":"',
+              '"liveStatus":1',
+              '/live"',
+            ];
+
+            const isLive = indicators.some(indicator => body.includes(indicator));
+
+            // Log indikator yang ditemukan
+            const found = indicators.filter(i => body.includes(i));
+            console.log(`   [DEBUG] @${username} indikator live ditemukan: ${found.length > 0 ? found.join(', ') : 'tidak ada'}`);
 
             resolve(isLive);
           } catch (e) {
-            console.log(`   [DEBUG] parse error: ${e.message}, body: ${body.substring(0, 200)}`);
+            console.log(`   [DEBUG] @${username} error: ${e.message}`);
             resolve(false);
           }
         });
       });
 
-      req.on('error', (err) => { console.error(`[DEBUG] error: ${err.message}`); resolve(false); });
-      req.setTimeout(10000, () => { req.destroy(); resolve(false); });
+      req.on('error', (err) => {
+        console.error(`   [DEBUG] @${username} request error: ${err.message}`);
+        resolve(false);
+      });
+
+      req.setTimeout(15000, () => {
+        req.destroy();
+        console.log(`   [DEBUG] @${username} timeout`);
+        resolve(false);
+      });
+
       req.end();
     });
   }
